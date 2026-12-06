@@ -16,7 +16,7 @@
 Contact: mailto:tammy.m.scwcr1@gmail.com
 Expires: 2027-12-31T00:00:00.000Z
 Preferred-Languages: en
-Canonical: https://freeforcharity.github.io/FFC-EX-scwcinc.org/.well-known/security.txt
-Canonical: https://freeforcharity.github.io/FFC-EX-scwcinc.org/security.txt
-Policy: https://freeforcharity.github.io/FFC-EX-scwcinc.org/vulnerability-disclosure-policy
-Acknowledgments: https://freeforcharity.github.io/FFC-EX-scwcinc.org/security-acknowledgements
+Canonical: https://scwcinc.org/.well-known/security.txt
+Canonical: https://scwcinc.org/security.txt
+Policy: https://scwcinc.org/vulnerability-disclosure-policy
+Acknowledgments: https://scwcinc.org/security-acknowledgements

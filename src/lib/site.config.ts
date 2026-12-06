@@ -203,7 +203,7 @@ export const siteConfig: SiteConfig = {
     'Our mission is to provide wrap-around services to low-income women and their children who are unhoused or at risk of becoming unhoused.',
   // No custom domain yet (public/CNAME absent), so the site is served from
   // the GitHub Pages project URL. Switch to https://scwcinc.org at DNS cutover.
-  url: 'https://freeforcharity.github.io',
+  url: 'https://scwcinc.org',
   twitterHandle: '',
   contactEmail: 'tammy.m.scwcr1@gmail.com',
   keywords: [
