@@ -215,7 +215,7 @@ export const siteConfig: SiteConfig = {
   ],
   themeColor: '#ffffff',
   vulnerabilityDisclosurePath: '/vulnerability-disclosure-policy',
-  social: [],
+  social: [{ label: '', href: '' }],
   ein: '',
   phone: { display: '209-316-1055', tel: '12093161055' },
   addresses: [
@@ -243,7 +243,7 @@ export const siteConfig: SiteConfig = {
 
   // Footer-standard fields still awaiting the charity; each renders a visible
   // 'awaiting information' placeholder until it is filled in.
-  pending: ['ein', 'guidestar', 'social', 'team'],
+  pending: ['ein', 'guidestar', 'team'],
 }
 
 function configuredBasePath(): string {
