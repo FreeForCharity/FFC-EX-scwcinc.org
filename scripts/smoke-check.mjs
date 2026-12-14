@@ -28,6 +28,15 @@
  *   2  invalid usage
  */
 
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
+
+const SITE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const { FAITHFUL_COPY, readSiteKind, isTemplateOnlyCheck } = createRequire(import.meta.url)(
+  './smoke-site-kind.cjs'
+)
+
 const baseArg = process.argv[2]
 if (!baseArg) {
   console.error('Usage: node scripts/smoke-check.mjs <base-url>')
@@ -194,7 +203,19 @@ function sleep(ms) {
 }
 
 const results = []
+// On a workflow-702 faithful copy the template-only head checks warn instead
+// of failing (see scripts/smoke-site-kind.cjs).
+const SITE_KIND = readSiteKind(SITE_ROOT)
 function record(name, ok, detail = '') {
+  if (!ok && SITE_KIND === FAITHFUL_COPY && isTemplateOnlyCheck(name)) {
+    results.push({ name, ok: true, detail, warning: true })
+    const msg = `${name}${detail ? ` — ${detail}` : ''} (template-only check, warning on a faithful copy)`
+    console.log(`! ${msg}`)
+    console.log(
+      `::warning::${msg.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')}`
+    )
+    return
+  }
   results.push({ name, ok, detail })
   const mark = ok ? '✓' : '✗'
   const line = detail ? `${mark} ${name} — ${detail}` : `${mark} ${name}`
