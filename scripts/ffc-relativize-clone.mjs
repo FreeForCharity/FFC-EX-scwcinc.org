@@ -15,7 +15,7 @@
  *
  *   node scripts/ffc-relativize-clone.mjs [dir]   (default: public)
  */
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -170,6 +170,31 @@ export function absolutizeCanonical(html, pagePath, origin) {
   )
 }
 
+/**
+ * Policy pages and the 404 are built from the home page's shell, so its menu
+ * still marks Home as the current page (current-menu-item + aria-current).
+ * Clear that marker from links to the home page.
+ */
+export function unmarkHome(html, homeHref) {
+  const esc = homeHref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return html
+    .replace(
+      new RegExp(
+        `(<li\\b[^>]*class=["'][^"']*)\\bcurrent-menu-item\\b([^"']*["'][^>]*>\\s*<a\\b[^>]*href=["']${esc}["'])`,
+        'gi'
+      ),
+      '$1$2'
+    )
+    .replace(
+      new RegExp(`(<a\\b[^>]*href=["']${esc}["'][^>]*?)\\s+aria-current=["']page["']`, 'gi'),
+      '$1'
+    )
+    .replace(
+      new RegExp(`(<a\\b[^>]*?)\\s+aria-current=["']page["']([^>]*href=["']${esc}["'])`, 'gi'),
+      '$1$2'
+    )
+}
+
 export function relativizeDir(dir) {
   const root = resolve(dir)
   const known = (seg) => GENERATED.has(seg) || existsSync(join(root, seg))
@@ -185,7 +210,7 @@ export function relativizeDir(dir) {
             .map((s) => s + '/')
             .join('')
         : rel.join('/')
-    const after = absolutizeCanonical(
+    let after = absolutizeCanonical(
       stripEmojiLoader(
         addHeadMeta(
           absolutizeMeta(liftImportmap(relativize(before, depth, known), depth), ORIGIN),
@@ -195,6 +220,9 @@ export function relativizeDir(dir) {
       pagePath,
       ORIGIN
     )
+    // Policy pages wear the home shell; do not mark Home as the current page.
+    if (depth > 0 && /id=["']ffc-policy-/.test(after))
+      after = unmarkHome(after, '../'.repeat(depth) + 'index.html')
     if (after !== before) {
       writeFileSync(file, after)
       changed++
@@ -237,12 +265,14 @@ export async function write404(outDir) {
     '<script>document.write(\'<base href="\'+(location.hostname.slice(-10)===".github.io"' +
     '?"/"+location.pathname.split("/")[1]+"/":"/")+\'">\')</script>'
   html = html.replace(/<head(\s[^>]*)?>/i, (m) => m + base)
+  html = unmarkHome(html, 'index.html')
   html = html.replace(/<meta name=["']robots["'][^>]*>/i, '<meta name="robots" content="noindex">')
   writeFileSync(join(outDir, '404.html'), html)
-  // Next also exports its own not-found route; it carries the template's
-  // "Awaiting information" footer, so give it the same page.
-  for (const p of [join(outDir, '404', 'index.html'), join(outDir, '_not-found', 'index.html')])
-    if (existsSync(p)) writeFileSync(p, html)
+  // Next also exports its own not-found route as 404/ and _not-found/. Pages
+  // would serve those as ordinary 200 pages, so drop them: every unknown path
+  // already gets 404.html with a real 404 status.
+  for (const d of [join(outDir, '404'), join(outDir, '_not-found')])
+    if (existsSync(d)) rmSync(d, { recursive: true, force: true })
   return true
 }
 
