@@ -217,7 +217,7 @@ export const siteConfig: SiteConfig = {
   vulnerabilityDisclosurePath: '/vulnerability-disclosure-policy',
   social: [],
   ein: '',
-  phone: { display: '209-316-1055', tel: '12093161055' },
+  phone: { display: '209-316-1055', tel: '+12093161055' },
   addresses: [
     {
       label: 'Main Address',
