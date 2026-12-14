@@ -84,6 +84,59 @@ export function liftImportmap(html, depth) {
   )
 }
 
+/**
+ * The cloned pages keep WordPress's <head>, which lacks the security and
+ * sharing metadata the template's own pages carry (and the post-deploy smoke
+ * check asserts): CSP, referrer policy, theme colour, Open Graph / Twitter
+ * card and the web manifest. Add whichever are missing. The CSP is the
+ * template's (src/app/layout.tsx); the copy's scripts, styles and fonts are
+ * all same-origin, so it blocks nothing the site uses.
+ */
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://connect.facebook.net https://www.clarity.ms https://*.clarity.ms",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: https:",
+  "font-src 'self' data:",
+  "connect-src 'self' https://www.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://stats.g.doubleclick.net https://connect.facebook.net https://www.facebook.com https://www.clarity.ms https://*.clarity.ms",
+  'frame-src https://www.googletagmanager.com',
+  "media-src 'self' blob: https:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  'upgrade-insecure-requests',
+].join('; ')
+
+export function addHeadMeta(html, depth) {
+  const up = depth === 0 ? '' : '../'.repeat(depth)
+  const has = (re) => re.test(html)
+  const title = (/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] || '').trim()
+  const tags = []
+  if (!has(/http-equiv=["']Content-Security-Policy["']/i))
+    tags.push(`<meta http-equiv="Content-Security-Policy" content="${CSP}" />`)
+  if (!has(/<meta[^>]+name=["']referrer["']/i))
+    tags.push('<meta name="referrer" content="strict-origin-when-cross-origin" />')
+  if (!has(/<meta[^>]+name=["']theme-color["']/i))
+    tags.push('<meta name="theme-color" content="#ffffff" />')
+  if (title && !has(/property=["']og:title["']/i))
+    tags.push(
+      `<meta property="og:title" content="${title}" />`,
+      '<meta property="og:type" content="website" />'
+    )
+  if (!has(/name=["']twitter:card["']/i))
+    tags.push('<meta name="twitter:card" content="summary" />')
+  if (!has(/rel=["']manifest["']/i))
+    tags.push(`<link rel="manifest" href="${up}manifest.webmanifest" />`)
+  if (!tags.length) return html
+  // After <meta charset> so the charset stays first in <head>.
+  const charset = /<meta[^>]+charset=[^>]*>/i.exec(html)
+  if (charset) {
+    const at = charset.index + charset[0].length
+    return html.slice(0, at) + '\n' + tags.join('\n') + html.slice(at)
+  }
+  return html.replace(/<head(\s[^>]*)?>/i, (m) => m + '\n' + tags.join('\n'))
+}
+
 /** Root-absolute url(/x/...) in a stylesheet `depth` directories deep. */
 export function relativizeCss(css, depth, known) {
   const up = depth === 0 ? './' : '../'.repeat(depth)
@@ -112,7 +165,10 @@ export function relativizeDir(dir) {
     const depth = rel.length - 1
     const before = readFileSync(file, 'utf8')
     const after = stripEmojiLoader(
-      absolutizeMeta(liftImportmap(relativize(before, depth, known), depth), ORIGIN)
+      addHeadMeta(
+        absolutizeMeta(liftImportmap(relativize(before, depth, known), depth), ORIGIN),
+        depth
+      )
     )
     if (after !== before) {
       writeFileSync(file, after)
@@ -158,8 +214,10 @@ export async function write404(outDir) {
   html = html.replace(/<head(\s[^>]*)?>/i, (m) => m + base)
   html = html.replace(/<meta name=["']robots["'][^>]*>/i, '<meta name="robots" content="noindex">')
   writeFileSync(join(outDir, '404.html'), html)
-  if (existsSync(join(outDir, '404', 'index.html')))
-    writeFileSync(join(outDir, '404', 'index.html'), html)
+  // Next also exports its own not-found route; it carries the template's
+  // "Awaiting information" footer, so give it the same page.
+  for (const p of [join(outDir, '404', 'index.html'), join(outDir, '_not-found', 'index.html')])
+    if (existsSync(p)) writeFileSync(p, html)
   return true
 }
 
