@@ -156,6 +156,20 @@ export function absolutizeMeta(html, origin) {
   )
 }
 
+/**
+ * rel=canonical must be absolute. httrack wrote `href="index.html"` and the
+ * relativize pass turns Next's root path into `../page/`, both of which search
+ * engines reject. Point every page at its address on the charity's own domain,
+ * which is where the copy is served after cutover (and what live WP emitted).
+ */
+export function absolutizeCanonical(html, pagePath, origin) {
+  const url = `${origin}/${pagePath}`
+  return html.replace(
+    /(<link\s+rel=["']canonical["']\s+href=["'])([^"']*)(["'])/gi,
+    (m, pre, href, q) => (/^https?:/i.test(href) ? m : `${pre}${url}${q}`)
+  )
+}
+
 export function relativizeDir(dir) {
   const root = resolve(dir)
   const known = (seg) => GENERATED.has(seg) || existsSync(join(root, seg))
@@ -164,11 +178,22 @@ export function relativizeDir(dir) {
     const rel = relative(root, file).split(sep)
     const depth = rel.length - 1
     const before = readFileSync(file, 'utf8')
-    const after = stripEmojiLoader(
-      addHeadMeta(
-        absolutizeMeta(liftImportmap(relativize(before, depth, known), depth), ORIGIN),
-        depth
-      )
+    const pagePath =
+      rel[rel.length - 1] === 'index.html'
+        ? rel
+            .slice(0, -1)
+            .map((s) => s + '/')
+            .join('')
+        : rel.join('/')
+    const after = absolutizeCanonical(
+      stripEmojiLoader(
+        addHeadMeta(
+          absolutizeMeta(liftImportmap(relativize(before, depth, known), depth), ORIGIN),
+          depth
+        )
+      ),
+      pagePath,
+      ORIGIN
     )
     if (after !== before) {
       writeFileSync(file, after)
