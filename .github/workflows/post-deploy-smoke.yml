@@ -40,9 +40,9 @@ jobs:
         # to ship. Unconditional for the same reason: it must be in place
         # before the first step that needs it, which now runs before the
         # skip decision.
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '24'
 
       - name: Resolve donation scope (one contract, both engine paths consume it)
         # The donation posture is declared in two places (the
@@ -61,7 +61,7 @@ jobs:
           set -euo pipefail
           cat > /tmp/resolve-donation-scope.js <<'RESOLVE_JS'
           const fs = require('fs');
-          const VALID = ['charity', 'ffc-interim', 'none'];
+          const VALID = ['charity', 'ffc-interim', 'manual', 'none'];
           const CONFIG_PATH = '.github/smoke.config.json';
           const norm = (v) => String(v ?? '').trim().toLowerCase();
           // Workflow commands are newline-delimited and percent-escaped, so a
@@ -75,6 +75,7 @@ jobs:
           // when the variable overrides it. A config that cannot be honoured
           // is a defect in the repo whether or not today's run reads it.
           let fileScope = '';
+          let donationPage = '/donate/';
           if (fs.existsSync(CONFIG_PATH)) {
             let parsed;
             try {
@@ -95,6 +96,15 @@ jobs:
             if (fileScope && !VALID.includes(fileScope)) {
               console.error(`::error::${CONFIG_PATH} donationScope "${esc(parsed.donationScope)}" is not one of ${VALID.join('|')}`);
               process.exit(1);
+            }
+            // Where a `manual` site tells people how to give. A path on this
+            // site only: the value reaches the probe as part of a URL.
+            if (parsed.donationPage !== undefined) {
+              if (typeof parsed.donationPage !== 'string' || !/^\/(?!\/)[\w\-./]*$/.test(parsed.donationPage)) {
+                console.error(`::error::${CONFIG_PATH} donationPage "${esc(parsed.donationPage)}" must be a path on this site, such as /donate/`);
+                process.exit(1);
+              }
+              donationPage = parsed.donationPage;
             }
           }
 
@@ -118,7 +128,7 @@ jobs:
           const source = effectiveVar ? 'variable' : fileScope ? 'file' : 'undeclared';
           console.log(`Donation scope: ${scope || '(undeclared)'} (source: ${source})`);
           if (process.env.GITHUB_OUTPUT) {
-            fs.appendFileSync(process.env.GITHUB_OUTPUT, `scope=${scope}\nsource=${source}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `scope=${scope}\nsource=${source}\npage=${donationPage}\n`);
           }
           RESOLVE_JS
           node /tmp/resolve-donation-scope.js
@@ -565,6 +575,11 @@ jobs:
           #   ffc-interim - temporarily using a Free For Charity campaign; smoke stays
           #                 green but a standing donation-interim issue is kept open
           #                 until replaced with the charity's own campaign
+          #   manual      - gifts come in a way this test cannot follow (a bank
+          #                 app code, a phone call, a cheque). The page that says
+          #                 how to give must answer; a warning stays on every run.
+          #                 Name it as "donationPage" in the committed file when
+          #                 it is not /donate/
           #   none        - site intentionally has no donations (suppresses the
           #                 no-donation-capability failure)
           # Preferred declaration: commit .github/smoke.config.json with
@@ -574,12 +589,15 @@ jobs:
           # Already resolved, validated and normalized by the `scope` step —
           # this script must not re-read the file or the raw variable.
           SMOKE_DONATION_SCOPE: ${{ steps.scope.outputs.scope }}
+          SMOKE_DONATION_PAGE: ${{ steps.scope.outputs.page }}
           # Legacy (v3.2): require at least one Zeffy iframe embed specifically.
           SMOKE_REQUIRE_DONATION_EMBED: ${{ vars.SMOKE_REQUIRE_DONATION_EMBED }}
           # 'true' on template repos: their sites ARE the template default.
           SMOKE_ALLOW_TEMPLATE_DEFAULT: ${{ (contains(github.repository, 'Template') || steps.url.outputs.mode == 'default') && 'true' || 'false' }}
           # default mode = pre-cutover deployment verification: page loads,
-          # not a GH 404, non-trivial body. Compliance is an apex concern.
+          # not a GH 404, non-trivial body. The footer, cookie and donation
+          # rules are checked too, but only as warnings: they fail a site once
+          # its own domain points here, so this is where to find out first.
           SMOKE_MODE: ${{ steps.url.outputs.mode }}
         working-directory: /tmp/pw
         run: |
@@ -588,8 +606,12 @@ jobs:
           const { chromium } = require('playwright');
           (async () => {
             const url = process.env.URL;
-            const placeholder = String(process.env.SMOKE_PLACEHOLDER || '').toLowerCase() === 'true'
-              || String(process.env.SMOKE_MODE || '') === 'default';
+            const placeholder = String(process.env.SMOKE_PLACEHOLDER || '').toLowerCase() === 'true';
+            // Preview = no custom domain yet. The rules a live site must pass are
+            // checked here as warnings. Skipping them meant that a site first heard
+            // of them after its domain had moved (Dec 23-26 2026: 9 of 26 switches).
+            // A staging.<domain> address is the same thing under a nicer name.
+            const preview = String(process.env.SMOKE_MODE || '') === 'default' || /^https?:\/\/staging\./i.test(url);
             // Each comma-separated entry may list '|'-separated alternatives
             // (the footer standard moved /tos -> /terms-of-service; accept both).
             const requiredLinks = (process.env.SMOKE_REQUIRED_FOOTER_LINKS || '/privacy-policy,/terms-of-service|/tos')
@@ -620,13 +642,25 @@ jobs:
 
             // ----- Compliance probes (DOM inspection) -----
             // 1) Footer present: any <footer> or [role="contentinfo"] with non-trivial text.
+            //    Read EVERY footer, not only the first: faithful WordPress/Divi copies
+            //    carry the theme's own <footer> first and the FFC standard footer after
+            //    it. Each href is kept as written AND resolved to its path, so a
+            //    relative `privacy-policy/` matches the required `/privacy-policy`.
             const footer = await page.evaluate(() => {
-              const el = document.querySelector('footer, [role="contentinfo"]');
-              if (!el) return null;
+              const els = Array.from(document.querySelectorAll('footer, [role="contentinfo"]'));
+              if (els.length === 0) return null;
+              const hrefs = [];
+              for (const el of els) {
+                for (const a of el.querySelectorAll('a[href]')) {
+                  const raw = a.getAttribute('href') || '';
+                  hrefs.push(raw);
+                  try { const u = new URL(raw, location.href); if (u.origin === location.origin) hrefs.push(u.pathname); } catch (e) {}
+                }
+              }
               return {
-                tag: el.tagName.toLowerCase(),
-                text: (el.innerText || '').slice(0, 4000),
-                hrefs: Array.from(el.querySelectorAll('a[href]')).map(a => a.getAttribute('href') || ''),
+                tag: els.map(el => el.tagName.toLowerCase()).join(','),
+                text: els.map(el => el.innerText || '').join('\n').slice(0, 4000),
+                hrefs: Array.from(new Set(hrefs)),
               };
             }).catch(() => null);
 
@@ -665,9 +699,22 @@ jobs:
               { name: 'gofundme', hosts: ['gofundme.com'] },
               { name: 'givebutter', hosts: ['givebutter.com'] },
               { name: 'donorbox', hosts: ['donorbox.org'] },
+              { name: 'givingfuel', hosts: ['givingfuel.com'] },
               { name: 'venmo', hosts: ['venmo.com'] },
             ];
-            const donationSurfaces = await page.evaluate((providers) => {
+            // A provider's address counts only where a gift can be made. Its help and
+            // privacy pages, and its bare home page, take none: the cookie policy every
+            // site ships links support.zeffy.com, and that alone passed 33 previews that
+            // had no way to give (Dec 26 2026).
+            const takesGifts = (u) => {
+              try {
+                const x = new URL(u, url);
+                if (/^(support|help|developer)\./.test(x.hostname)) return false;
+                if (x.pathname === '/' && !x.search) return false;
+                return !/\/(legalhub|legal|privacy|privacy-full|privacy-policy|terms|terms-of-service|cookie-policy)(\/|$)/i.test(x.pathname);
+              } catch (e) { return true; }
+            };
+            const donationSurfaces = (await page.evaluate((providers) => {
               const out = [];
               const provOf = (u) => {
                 for (const p of providers) if (p.hosts.some(h => (u || '').includes(h))) return p.name;
@@ -683,31 +730,53 @@ jobs:
               }
               for (const fm of document.querySelectorAll('form[action]')) {
                 const p = provOf(fm.getAttribute('action'));
-                if (p) out.push({ provider: p, kind: 'form', url: fm.getAttribute('action') });
+                if (!p) continue;
+                // A donate button is a form: its address alone names no button, and
+                // PayPal answers that with 404. Ask with the button's own hidden
+                // fields, which is what a visitor's click sends.
+                let probe = fm.getAttribute('action');
+                try {
+                  const u = new URL(probe, location.href);
+                  for (const i of fm.querySelectorAll('input[type="hidden"][name]')) u.searchParams.set(i.getAttribute('name'), i.getAttribute('value') || '');
+                  probe = u.href;
+                } catch (e) {}
+                out.push({ provider: p, kind: 'form', url: fm.getAttribute('action'), probe });
               }
               return out;
-            }, PROVIDERS).catch(() => []);
+            }, PROVIDERS).catch(() => [])).filter(s => takesGifts(s.url));
             // Donation surfaces often live on subpages (/membership, /donate)
             // rather than the homepage (first case: MCHS's PayPal membership
             // page). When the homepage shows nothing, sweep the sitemap routes'
-            // served HTML (bounded) for provider hosts — presence anywhere on
-            // the site counts.
+            // served HTML (bounded) for provider hosts — a link, form or embed
+            // anywhere on the site counts. <link> and <meta> do not: the
+            // layout preconnects to Zeffy on every page.
             const sitewideProviders = new Set(donationSurfaces.map(s => s.provider));
             if (donationSurfaces.length === 0) {
               try {
                 const base = url.replace(/\/$/, '');
+                // On a preview the site sits under /<repo>/, and a sitemap may or
+                // may not already say so. Never put that folder in twice.
+                const folder = new URL(base).pathname.replace(/\/$/, '');
                 let routes = [];
                 try {
                   const sm = await (await fetch(base + '/sitemap.xml')).text();
                   routes = [...sm.matchAll(/<loc>([^<]+)<\/loc>/g)]
-                    .map(m => new URL(m[1]).pathname).slice(0, 40);
+                    .map(m => new URL(m[1]).pathname)
+                    .map(p => (folder && p.startsWith(folder + '/') ? p.slice(folder.length) : p));
+                  // Forty routes at most, those named for giving first: a large
+                  // site lists its donate page long after its fortieth.
+                  const giving = (p) => /donat|giv(e|ing)|support|member|contribut/i.test(p);
+                  routes = [...routes.filter(giving), ...routes.filter(p => !giving(p))].slice(0, 40);
                 } catch { /* no sitemap */ }
                 if (routes.length === 0) routes = ['/donate/', '/donations/', '/membership/', '/support/', '/give/'];
                 for (const path of routes) {
                   try {
                     const html = await (await fetch(base + path)).text();
+                    const addresses = (html.match(/<(?!link\b|meta\b)[a-z][^<>]*>/gi) || [])
+                      .flatMap(tag => tag.match(/(?:https?:)?\/\/[^\s"'<>]+/gi) || [])
+                      .map(u => u.replace(/&amp;/g, '&')).filter(takesGifts);
                     for (const p of PROVIDERS) {
-                      if (p.hosts.some(h => html.includes(h))) {
+                      if (addresses.some(u => p.hosts.some(h => u.includes(h)))) {
                         sitewideProviders.add(p.name);
                         donationSurfaces.push({ provider: p.name, kind: 'page', url: base + path });
                       }
@@ -741,20 +810,24 @@ jobs:
 
             // Evaluate compliance failures (unless placeholder mode).
             const complianceFailures = [];
+            // What would fail this site once its own domain points here. Only a
+            // preview collects these; on a live site the same findings are failures.
+            const beforeSwitch = [];
+            const liveRule = (text) => (preview ? beforeSwitch : complianceFailures).push(text);
             if (!placeholder) {
               if (!footer) {
-                complianceFailures.push('No <footer> or [role="contentinfo"] element found in rendered page');
+                liveRule('No <footer> or [role="contentinfo"] element found in rendered page');
               } else {
                 // Check each required policy link is present in the footer.
                 const missing = requiredLinks.filter(needed =>
                   !needed.split('|').some(alt => footer.hrefs.some(h => h.includes(alt)))
                 );
                 if (missing.length > 0) {
-                  complianceFailures.push(`Footer missing required policy links: ${missing.join(', ')}`);
+                  liveRule(`Footer missing required policy links: ${missing.join(', ')}`);
                 }
               }
               if (requireCookieConsent && !cookieConsent) {
-                complianceFailures.push('No cookie-consent UI visible on first load (required because site likely uses analytics/cookies; set SMOKE_REQUIRE_COOKIE_CONSENT=false to skip)');
+                liveRule('No cookie-consent UI visible on first load (required because site likely uses analytics/cookies; set SMOKE_REQUIRE_COOKIE_CONSENT=false to skip)');
               }
             } else {
               console.log('Placeholder mode (SMOKE_PLACEHOLDER=true) — skipping compliance assertions.');
@@ -772,15 +845,21 @@ jobs:
             //   no surfaces at all           -> HARD FAILURE (unless scope 'none')
             //   non-Zeffy provider(s) only   -> PASS + standing donation-migration issue
             //   Zeffy present                -> PASS (charity or ffc-interim per scope)
-            const isApex = String(process.env.SMOKE_MODE || '') !== 'default';
-            if (isApex && !placeholder && donationSurfaces.length === 0 && donationScope !== 'none') {
-              complianceFailures.push('No donation capability detected (no Zeffy, PayPal, or other donation provider found). Wire a Zeffy campaign, or declare {"donationScope": "none"} in .github/smoke.config.json (or set SMOKE_DONATION_SCOPE=none) only if this site intentionally takes no donations.');
+            //   manual                       -> the page that says how to give must answer
+            if (!placeholder && donationSurfaces.length === 0 && donationScope === 'manual') {
+              const givePage = url.replace(/\/$/, '') + (process.env.SMOKE_DONATION_PAGE || '/donate/');
+              let giveStatus = 0;
+              try { giveStatus = (await fetch(givePage, { redirect: 'follow' })).status; } catch (e) { console.log('donation page fetch failed:', e.message); }
+              if (giveStatus === 200) console.warn(`::warning::Donations are declared "manual": this test cannot follow how this charity takes gifts. It only checked that ${givePage} answers.`);
+              else liveRule(`Donations are declared "manual", but the page that says how to give answers ${giveStatus}: ${givePage}`);
+            } else if (!placeholder && donationSurfaces.length === 0 && donationScope !== 'none') {
+              liveRule('No donation capability detected (no Zeffy, PayPal, or other donation provider found). Wire a Zeffy campaign, or say in .github/smoke.config.json what this site does: {"donationScope": "manual"} if gifts come another way (a bank app code, a phone call, a cheque), {"donationScope": "none"} only if it intentionally takes no donations.');
             }
             // Every surface must be reachable, whatever the provider.
             for (const s of donationSurfaces) {
               if (s.kind === 'page') { donationChecks.push({ ...s, status: 200 }); continue; }
               try {
-                const r = await fetch(s.url.startsWith('http') ? s.url : 'https:' + s.url, { method: 'GET', redirect: 'follow' });
+                const r = await fetch(s.probe || (s.url.startsWith('http') ? s.url : 'https:' + s.url), { method: 'GET', redirect: 'follow' });
                 const { classifyDonationResponse } = require(process.env.GITHUB_WORKSPACE + '/scripts/classify-donation-response.cjs');
                 const providerBody = r.status === 403 ? await r.text() : '';
                 const verification = classifyDonationResponse({ provider: s.provider, status: r.status, server: r.headers.get('server') || '', body: providerBody, mitigated: r.headers.get('cf-mitigated') || '' });
@@ -812,9 +891,11 @@ jobs:
               bodyLength: bodyText.length,
               failureMarkers: matches,
               placeholder,
+              preview,
+              beforeSwitch,
               footer: footer ? { tag: footer.tag, hrefCount: footer.hrefs.length, hrefs: footer.hrefs } : null,
               cookieConsent: cookieConsent ? { selector: cookieConsent.selector, textSnippet: cookieConsent.text } : null,
-              donations: { scope: donationScope || 'undeclared', surfaces: donationChecks },
+              donations: { scope: donationScope || 'undeclared', surfaces: donationChecks, verification: donationChecks.some(s => s.verification === 'automation-blocked') ? 'automation-blocked' : 'checked' },
               complianceFailures,
             };
             require('fs').writeFileSync(artifactsDir + '/visual-summary.json', JSON.stringify(summary, null, 2));
@@ -833,6 +914,19 @@ jobs:
             if (bodyText.trim().length < 50) {
               console.error(`::error::Visual: body text is only ${bodyText.length} chars — likely blank page`);
               process.exit(1);
+            }
+            // Said only once the page itself has proved good: a blank or missing page
+            // breaks every rule at once, and is reported above. Workflow 120 in
+            // FFC-Cloudflare-Automation reads these lines by their first words.
+            for (const f of beforeSwitch) console.warn(`::warning::Before the switch: ${f}`);
+            if (process.env.GITHUB_STEP_SUMMARY && preview && !placeholder) {
+              const esc = (t) => String(t).replace(/</g, '&lt;');
+              require('fs').appendFileSync(process.env.GITHUB_STEP_SUMMARY, ['## Before this site gets its own domain', '',
+                ...(beforeSwitch.length
+                  ? ['After the switch these would fail the site, so settle them first:', '', ...beforeSwitch.map(f => `- ${esc(f)}`)]
+                  : complianceFailures.length
+                    ? ['This run found a fault, below. Nothing else stands in the way.']
+                    : ['Footer, cookie notice and donations all pass the rules for a live site.']), '', ''].join('\n'));
             }
             if (complianceFailures.length > 0) {
               for (const f of complianceFailures) {
